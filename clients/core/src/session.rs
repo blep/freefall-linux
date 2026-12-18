@@ -215,6 +215,9 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        if self.b.open.supported() {
+            capabilities.push(CAPABILITIES[2].to_string()); // `open "Name"` is implemented
+        }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -629,20 +632,27 @@ impl<T: Transport> Client<T> {
         Ok(strongest)
     }
 
-    /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
-        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
-        {
-            return Err("off_target_app".into());
+    /// `open "name"`: no input events, but it acts (the mode gate runs
+    /// first). The client's launcher resolves the name — an app, a folder, a
+    /// web link or a mail draft — and launches it. Dry-run resolves and reports
+    /// the kind only. A session bound to one app (`only`) opens only that app.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
+        let only = match &self.cfg.scope {
+            CaptureScope::Private { name: target, .. } => Some(target.as_str()),
+            CaptureScope::FullScreen { .. } => None,
+        };
+        let opened = self.b.open.open(name, self.cfg.mode, only)?;
+        let mut observed = json!({ "open": opened.kind });
+        if let Some(app) = &opened.app {
+            observed["opened_app"] = Value::String(app.clone());
         }
         if self.cfg.mode == Mode::DryRun {
-            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+            observed["via"] = json!("dry-run");
+            observed["planned"] = json!(["open"]);
+        } else {
+            observed["via"] = json!("launcher");
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        Ok(observed)
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

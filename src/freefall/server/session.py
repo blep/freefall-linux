@@ -25,7 +25,7 @@ from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
-from ..brain.prompt import BACKGROUND_HINT
+from ..brain.prompt import BACKGROUND_HINT, BACKGROUND_HINT_LINUX
 from ..commands import PIXELS
 from ..config import split_spec
 from ..platforms import PLATFORMS, resolve_platform  # `platform` in session.create (platforms.py)
@@ -1081,6 +1081,10 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
+                # `open "Name"`: only a client that says it implements it
+                # (capability `open`) gets the command in the prompt. The
+                # macOS app before the capability is assumed to have it.
+                can_open="open" in self.capabilities and not self.local,
                 background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
@@ -1089,8 +1093,15 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
-        if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
-            b.hints.append(BACKGROUND_HINT)
+        if planning and not self.local and self.mode == "background":
+            # Each client's Background mode has its own rules to state every turn:
+            # the macOS app acts on coordinates without the user's pointer, the
+            # Linux client through the accessibility elements only.
+            bg_platform = resolve_platform(self.platform)
+            if bg_platform == "macos":
+                b.hints.append(BACKGROUND_HINT)
+            elif bg_platform == "linux":
+                b.hints.append(BACKGROUND_HINT_LINUX)
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
@@ -1373,6 +1384,7 @@ class Session:
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",
+        "open_ambiguous": "several apps have that name; use the full name or the desktop ID",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "mode_unavailable": "that mode is not available",

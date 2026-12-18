@@ -28,16 +28,19 @@ def plain_note(text: str) -> str:
         out = cleaned
 
 
-_MAC_SHORTCUTS = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps.
+_MAC_SPOTLIGHT_LINE = "- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."
+_MAC_SHORTCUTS = _MAC_SPOTLIGHT_LINE + """
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
 # Off macOS the shortcut key is ctrl; `cmd` (alias win) is the Windows or Super key.
-_WINDOWS_SHORTCUTS = """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
+_WINDOWS_FIRST_LINE = "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
+_WINDOWS_SHORTCUTS = _WINDOWS_FIRST_LINE + """
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Windows key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - In type "...", write each backslash of a path twice: type "C:\\\\Users\\\\me\\\\new.txt". A single \\n is a new line and \\t a tab.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
-_LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
+_LINUX_FIRST_LINE = "- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
+_LINUX_SHORTCUTS = _LINUX_FIRST_LINE + """
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
@@ -125,16 +128,50 @@ def _platform_prompt(platform: str | None = None) -> str:
 
 SYSTEM_PROMPT = _platform_prompt()
 
-# With the Freefall app as the client, `open "Name"` opens and switches apps in
-# every mode. The terminal runner has no such command and keeps Spotlight.
-_MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
-_MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
-- Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
-OPEN_COMMAND_LINE = (
-    'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
-    'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
-    "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
-)
+# A client that implements `open "Name"` (capability `open` in session.create;
+# the macOS app, which does not send the capability yet, is assumed to have
+# it): `open` opens an app, a folder, a web link or a mail draft in every mode.
+# The command list names it and the shortcut line stops recommending the
+# system app search (Spotlight, Start, the app search), which never reaches
+# the app being worked in. The terminal runner has no such command.
+#
+# Each platform's first shortcut line, and what it becomes with `open`:
+_OPEN_SHORTCUTS = {
+    "macos": (
+        _MAC_SPOTLIGHT_LINE,
+        """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
+- Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document.""",
+    ),
+    "windows": (
+        _WINDOWS_FIRST_LINE,
+        """- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Downloads"). Never press win and use Start for that: system-wide shortcuts do not reach the app you are working in.
+- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document.""",
+    ),
+    "linux": (
+        _LINUX_FIRST_LINE,
+        """- To open an app or a folder, or to switch to an app, write open "Name" (open "Firefox", open "Files", open "Downloads"). Never press win and use the app search for that: system-wide shortcuts do not reach the app you are working in.
+- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document.""",
+    ),
+}
+
+# The example app each platform's prompt names for `open "Name"`.
+_OPEN_EXAMPLE = {"macos": "Safari", "windows": "Notepad", "linux": "Firefox"}
+
+
+def open_command_lines(platform: str) -> str:
+    """The `open` lines added to the command list for a client with `open`.
+
+    The clipboard picture line (`copy X Y W H`) is the macOS app only."""
+    lines = (
+        'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
+        f'open "Name"               (open an app or folder, or switch to an app: open "{_OPEN_EXAMPLE[platform]}")\n'
+    )
+    if platform == "macos":
+        lines += (
+            "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; "
+            "paste it with press cmd+v)\n"
+        )
+    return lines
 
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
@@ -143,6 +180,15 @@ BACKGROUND_HINT = (
     "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
     'Mission Control) do nothing: open or switch apps with open "Name", and click inside a window before '
     "typing or pressing keys there."
+)
+
+# Linux Background mode acts through the app's accessibility tree only: the
+# Linux client refuses pointer, key and typed-text lines there.
+BACKGROUND_HINT_LINUX = (
+    "Mode: background. The pointer and the keyboard are not touched on Linux, so work through the app's "
+    'accessibility elements: press #N, type #N, focus #N, and open "Name" to open or switch to an app. '
+    "click, move, press KEY and type lines are refused; when the task needs them, tell the user with say "
+    "and ask for Drive mode."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
@@ -258,13 +304,17 @@ def system_prompt(
     platform: str | None = None,
     language: str = "",
     app_client: bool = False,
+    can_open: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
-    app_client: the Freefall app executes the lines (it has `open "Name"`):
-    on macOS the prompt lists it and stops suggesting Spotlight.
+    app_client: the Freefall app executes the lines (not the terminal runner).
+    can_open: the client implements `open "Name"` (capability `open`): the
+    command list names it and the shortcut line stops suggesting the system
+    app search. The macOS app is assumed to have it (it does not send the
+    capability yet).
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -281,9 +331,10 @@ def system_prompt(
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
-    if app_client and not guide and platform == "macos":
-        prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
-            "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+    if not guide and app_client and (can_open or platform == "macos"):
+        old, new = _OPEN_SHORTCUTS[platform]
+        prompt = prompt.replace(old, new).replace(
+            "wait MS ", open_command_lines(platform) + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

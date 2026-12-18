@@ -499,7 +499,7 @@ task add "..." | task activate ID | task done ID | note "..."
 point "Click the \"Apply\" button"   (pointer lane, when configured)
 press #N            type #N "text"      focus #N             (accessibility element N)
 open "Safari"       open "Downloads"                        (open an app or a folder)
-open "https://example.com"   open "mailto:hello@example.com"  (Mac app, web page or mail draft)
+open "https://example.com"   open "mailto:hello@example.com"  (app, web page or mail draft)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 ```
@@ -520,6 +520,8 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |
 
 On macOS, `open` can use an app's localized display name even when the Mac uses a different language. After trying filenames and running apps, Freefall checks names and bundle identifiers in the usual Applications folders. A translated name never wins over another app's filename, bundle identifier or Info.plist name. If several installed apps match at the same level, nothing opens: use the exact filename or the bundle identifier. In Private mode, `open` still opens only the shared app, whichever of its names you use.
+
+On Linux, `open` resolves an app from the installed .desktop files, most precise match first: the desktop file ID (case-sensitive, then not), the Name, the Exec program name, the GenericName, then a Name or ID the request starts or is part of. The first level with a match wins; several apps at that level open nothing (`open_ambiguous`, the error lists their desktop IDs) and the exact name or desktop ID picks the one wanted. Hidden and NoDisplay entries are left out. Folders are the XDG user folders (`open "Downloads"`, the localized folder name from `user-dirs.dirs`) or a path (`~/…`); links are http/https pages and mailto drafts, validated the same way as on macOS. Apps launch through `gio launch` (then `gtk-launch`, `kioclient exec`), folders and links through `xdg-open`. The Linux client sends the `open` capability in session.create; without it the planner prompt does not offer the command.
 
 Coordinates are screenshot pixels; the executor maps them to screen points. When the app limits itself to one target app, each turn also lists that app's accessibility elements as `#N`, and the model can act on an element by its number instead of guessing pixels. The app checks the element again right before acting and refuses if it changed.
 

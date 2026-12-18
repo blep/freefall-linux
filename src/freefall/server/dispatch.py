@@ -367,9 +367,11 @@ class WireSink(Executor):
 # the real pointer and keyboard are in play.
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
-    "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
+    "inside one of its windows first; system-wide shortcuts such as the app search do not work here.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
     "in an app that is already open.",
+    "open_ambiguous": "several apps match that name. Write the full app name or the desktop ID listed after the "
+    "error (open \"firefox.desktop\"), or do the job in an app that is already open.",
     "off_target_app": "this session is limited to one app, so another app or a folder cannot be opened. Do the "
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",

@@ -83,10 +83,61 @@ pub trait Input {
     }
 }
 
+/// What `open "Name"` launched: `observed.open` is its kind and, for an app
+/// opened in Drive mode, `observed.opened_app` is its display name so the
+/// brain can check the app is in front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    /// "app", "folder", "url" or "draft".
+    pub kind: &'static str,
+    /// The app's display name; None for a folder or link, and off Drive mode.
+    pub app: Option<String>,
+}
+
+impl Opened {
+    pub fn app(display: impl Into<String>, drive: bool) -> Self {
+        Opened {
+            kind: "app",
+            app: drive.then(|| display.into()),
+        }
+    }
+    pub fn of_kind(kind: &'static str) -> Self {
+        Opened { kind, app: None }
+    }
+}
+
+/// `open "Name"`: open an app, a folder, a web link or a mail draft by name.
+/// Posts no input events, but it acts (every acting mode gates it).
+pub trait Opener {
+    /// Does this client implement `open`? False: session.create does not send
+    /// the `open` capability and the brain keeps the command out of the prompt.
+    fn supported(&self) -> bool {
+        true
+    }
+    /// Resolve `name` and launch it. `mode`: DryRun resolves and reports the
+    /// kind only (a name that matches nothing is still an error); Drive brings
+    /// the app to the front. `only`: the single app a Private-mode session is
+    /// bound to — another app, a folder or a mail draft is `off_target_app`.
+    fn open(&mut self, name: &str, mode: Mode, only: Option<&str>) -> Result<Opened, String>;
+}
+
+/// A client without a launcher yet: `open` is refused.
+pub struct NoOpener;
+
+impl Opener for NoOpener {
+    fn supported(&self) -> bool {
+        false
+    }
+    fn open(&mut self, _name: &str, _mode: Mode, _only: Option<&str>) -> Result<Opened, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub open: Box<dyn Opener>,
 }

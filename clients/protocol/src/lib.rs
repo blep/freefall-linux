@@ -97,7 +97,9 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// `open`: `open "Name"` launches an app, a folder, a web link or a mail
+/// draft (the Linux client; the brain lists the command only for it).
+pub const CAPABILITIES: [&str; 3] = ["ax.query", "ax.elements", "open"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]

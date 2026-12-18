@@ -19,6 +19,13 @@ validates against the schema; binary frames carry media with a 13-byte header
   limits and user controls. The macOS client implements it; Windows and Linux
   are marked TODO there and do not send the `draw` capability yet.
 
+`open` in `x-capabilities`: the client implements `open "Name"` (launch an
+app, a folder, a web link or a mail draft, resolving a name like an app
+launcher does). The brain lists the command in the planner prompt and stops
+suggesting the system app search only for a client that sends it: the Linux
+client does, the macOS app is assumed to have it before it sent the
+capability, a client without it keeps the older prompt.
+
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
 
