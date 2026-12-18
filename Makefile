@@ -147,6 +147,14 @@ check-windows:
 test-linux:
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux
 
+# Linux x86_64 only: the desktop client with Wayland capture. The `pipewire`
+# feature needs libpipewire-0.3-dev and clang; a plain `cargo build` or
+# `cargo test` rebuilds the binary without it, and that binary then refuses
+# Wayland capture ("this build has no PipeWire support") — run this target
+# again after any plain cargo invocation.
+client-linux:
+	cargo build --locked --manifest-path $(CLIENTS) -p freefall-linux --features pipewire
+
 check-linux:
 	$(RUSTUP) toolchain install $(RUST_TOOLCHAIN) --profile minimal --target $(LINUX_TARGET) --no-self-update
 	RUSTC="$$($(RUSTUP) which rustc --toolchain $(RUST_TOOLCHAIN))" CARGO_TARGET_DIR=clients/target/linux-check \
@@ -166,7 +174,6 @@ test-macos:
 
 build-clients:
 	cargo build --locked --release --manifest-path $(CLIENTS)
-
 # ---------------------------------------------------------------- CI gate (CONTRIBUTING.md: The merge gate)
 # `make ci` runs what CI runs, in this order, and stops at the first problem.
 # Each CI job runs one of the ci-* targets below (Windows jobs run the same

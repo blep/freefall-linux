@@ -36,7 +36,7 @@ Requires Python 3.12 (for `local-stt` ONNX wheels) or 3.11+ (`uv` recommended) a
 git clone https://github.com/DontAskMeHow/freefall-linux && cd freefall-linux
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e '.[dev,local-stt]'
-cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux
+cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
 
 # Optional: download on-device speech model (no API key needed; or whisper:turbo for higher accuracy)
 .venv/bin/freefall speech-model install whisper:small

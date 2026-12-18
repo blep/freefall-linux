@@ -9,6 +9,7 @@ make test-clients       # every Rust test, plus end-to-end runs against the real
 make test-windows       # Windows crate only
 make check-windows      # type-check the real Windows backends from any OS (needs the msvc target in rustup)
 make test-linux         # Linux crate only
+make client-linux       # Linux x86_64 only: the client with Wayland capture (--features pipewire)
 make check-linux        # type-check the Linux backends for x86_64 Linux from any OS (rustup target)
 make e2e-linux          # Linux only: real backends against Xvfb, at-spi2-core and GTK windows
 make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (never published)
@@ -37,6 +38,14 @@ acting command itself) and drive (needs the app's consent flow, so the
 headless binaries refuse it).
 
 ## Linux client
+
+Wayland capture (the ScreenCast portal frames) is the `pipewire` cargo feature:
+it needs `libpipewire-0.3-dev` and `clang` and is off in a plain build, so
+build the client with `make client-linux` (or `cargo build ... -p
+freefall-linux --features pipewire`). A plain `cargo build` or `cargo test`
+rebuilds `clients/target/debug/freefall-linux` **without** the feature, and
+that binary then refuses Wayland capture ("this build has no PipeWire
+support") until it is rebuilt with it. X11 needs no feature.
 
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
