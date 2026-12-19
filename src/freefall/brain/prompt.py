@@ -144,12 +144,12 @@ _OPEN_SHORTCUTS = {
     ),
     "windows": (
         _WINDOWS_FIRST_LINE,
-        """- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Downloads"). Never press win and use Start for that: system-wide shortcuts do not reach the app you are working in.
+        """- To open an app or a folder, or to switch to an app, write open "Name" (open "Notepad", open "Downloads"). Never use Start (press win) for that: system-wide shortcuts do not reach the app you are working in.
 - Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document.""",
     ),
     "linux": (
         _LINUX_FIRST_LINE,
-        """- To open an app or a folder, or to switch to an app, write open "Name" (open "Firefox", open "Files", open "Downloads"). Never press win and use the app search for that: system-wide shortcuts do not reach the app you are working in.
+        """- To open an app or a folder, or to switch to an app, write open "Name" (open "Firefox", open "Downloads"). Never use the app search (press win) for that: system-wide shortcuts do not reach the app you are working in.
 - Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, ctrl+n a new window or document.""",
     ),
 }

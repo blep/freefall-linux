@@ -19,7 +19,7 @@
 //! Only the few process spawns touch the machine: parsing, matching and URL
 //! validation are pure and tested without a desktop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::RecvTimeoutError;
@@ -338,19 +338,30 @@ pub fn application_dirs(xdg_data_home: Option<&str>, xdg_data_dirs: Option<&str>
 }
 
 /// Read the .desktop files under `dirs` into an index. The first directory
-/// that has a desktop file ID wins (as in the XDG search path); hidden and
-/// non-Application entries are left out.
+/// that has a desktop file ID wins (as in the XDG search path), and a Hidden
+/// or NoDisplay file there hides the one below it; non-Application entries
+/// are left out.
 pub fn scan(dirs: &[PathBuf], locales: &[String]) -> Index {
     let mut seen: BTreeMap<String, App> = BTreeMap::new();
+    // IDs of a higher-priority directory: a hidden file there masks the same
+    // ID in every directory after it.
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
     for dir in dirs {
-        collect(dir, dir, 0, locales, &mut seen);
+        collect(dir, dir, 0, locales, &mut seen, &mut claimed);
     }
     Index {
         apps: seen.into_values().collect(),
     }
 }
 
-fn collect(root: &Path, dir: &Path, depth: usize, locales: &[String], seen: &mut BTreeMap<String, App>) {
+fn collect(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    locales: &[String],
+    seen: &mut BTreeMap<String, App>,
+    claimed: &mut BTreeSet<String>,
+) {
     if depth > 4 {
         return;
     }
@@ -361,7 +372,7 @@ fn collect(root: &Path, dir: &Path, depth: usize, locales: &[String], seen: &mut
     entries.sort();
     for path in entries {
         if path.is_dir() {
-            collect(root, &path, depth + 1, locales, seen);
+            collect(root, &path, depth + 1, locales, seen, claimed);
             continue;
         }
         let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
@@ -375,7 +386,9 @@ fn collect(root: &Path, dir: &Path, depth: usize, locales: &[String], seen: &mut
         }
         let rel = path.strip_prefix(root).unwrap_or(&path);
         let id = rel.to_string_lossy().trim_end_matches(".desktop").replace('/', "-");
-        if seen.contains_key(&id) {
+        // Claimed by this or a higher-priority directory: a file here that is
+        // hidden (or unreadable) still masks the same ID further down the path.
+        if !claimed.insert(id.clone()) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
@@ -711,6 +724,9 @@ fn validate_http(rest: &str) -> Result<(), String> {
         };
         (host, port)
     } else if let Some((host, port)) = authority.rsplit_once(':') {
+        if host.contains(':') {
+            return Err(bad()); // `https://::1/`: IPv6 must be bracketed
+        }
         (host, Some(port))
     } else {
         (authority, None)
@@ -853,7 +869,7 @@ fn run_launcher(program: &str, args: &[&str]) -> Result<(), String> {
 /// that starts wins; when all fail the last error says why.
 fn launch_app(app: &App, run: &Runner) -> Result<(), String> {
     let path = app.path.to_string_lossy().to_string();
-    let mut last = String::from("no launcher found (gio, gtk-launch, kioclient)");
+    let mut errors: Vec<String> = Vec::new();
     for (program, args) in [
         ("gio", vec!["launch", path.as_str()]),
         ("gtk-launch", vec![app.id.as_str()]),
@@ -862,30 +878,36 @@ fn launch_app(app: &App, run: &Runner) -> Result<(), String> {
     ] {
         match run(program, &args) {
             Ok(()) => return Ok(()),
-            Err(e) => {
-                // Only a missing or failed launcher falls through to the next.
-                if !e.contains("No such file") && !e.contains("not found") && !e.contains("os error 2") {
-                    last = e;
-                    break;
-                }
-                last = e;
-            }
+            // A launcher that is missing or failed: the next one may work.
+            Err(e) => errors.push(e),
         }
     }
-    Err(format!("open_failed: {last}"))
+    Err(open_failed(&errors))
+}
+
+/// `open_failed: …` with every launcher's reason, so the model and the log
+/// show what was tried (a missing tool and a tool that exited non-zero look
+/// different).
+fn open_failed(errors: &[String]) -> String {
+    let why = if errors.is_empty() {
+        "no launcher found (gio, gtk-launch, kioclient)".to_string()
+    } else {
+        errors.join("; ")
+    };
+    format!("open_failed: {why}")
 }
 
 /// Open a folder or a link with the desktop's default handler (`xdg-open`,
 /// then `gio open`).
 fn open_uri(uri: &str, run: &Runner) -> Result<(), String> {
-    let mut last = String::from("no opener found (xdg-open, gio)");
+    let mut errors: Vec<String> = Vec::new();
     for (program, args) in [("xdg-open", vec![uri]), ("gio", vec!["open", uri])] {
         match run(program, &args) {
             Ok(()) => return Ok(()),
-            Err(e) => last = e,
+            Err(e) => errors.push(e),
         }
     }
-    Err(format!("open_failed: {last}"))
+    Err(open_failed(&errors))
 }
 
 /// The desktop-ID of the default handler for a URL scheme (`x-scheme-handler/https`),
@@ -1202,6 +1224,7 @@ Name=New Window
             "https://example.com:70000",
             "https://",
             "https://example.com/a b",
+            "https://::1/",
             "mailto:not-an-address",
             "mailto:a@b.c?cc=x",
             "mailto:a@b.c#frag",
@@ -1350,6 +1373,56 @@ Name=New Window
             "off_target_app"
         );
         assert_eq!(l.open("xterm", Mode::DryRun, None).unwrap_err(), "open_not_found");
+    }
+
+    #[test]
+    fn a_hidden_entry_in_a_higher_priority_dir_hides_the_one_below() {
+        let dirs = std::env::temp_dir().join(format!("fflaunch-scan-{}", std::process::id()));
+        let user = dirs.join("user");
+        let system = dirs.join("system");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        let entry = |name: &str| format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\n");
+        std::fs::write(system.join("firefox.desktop"), entry("Firefox")).unwrap();
+        std::fs::write(system.join("gedit.desktop"), entry("Text Editor")).unwrap();
+        // Hidden=true in the user directory masks the system file with that ID.
+        std::fs::write(
+            user.join("firefox.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Firefox\nHidden=true\n",
+        )
+        .unwrap();
+        // A visible entry in the user directory replaces the system one.
+        std::fs::write(user.join("gedit.desktop"), entry("Text Editor (user)")).unwrap();
+        let idx = scan(&[user.clone(), system.clone()], &[]);
+        assert!(
+            idx.apps.iter().all(|a| a.id != "firefox"),
+            "the hidden user entry must hide the system one"
+        );
+        let gedit = idx.apps.iter().find(|a| a.id == "gedit").unwrap();
+        assert_eq!(gedit.names, vec!["Text Editor (user)"]);
+        assert_eq!(gedit.path, user.join("gedit.desktop"));
+        let _ = std::fs::remove_dir_all(&dirs);
+    }
+
+    #[test]
+    fn the_default_handler_comes_from_mimeapps_list() {
+        let dir = std::env::temp_dir().join(format!("fflaunch-mime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("mimeapps.list");
+        std::fs::write(
+            &f,
+            "[Default Applications]\nx-scheme-handler/https=firefox.desktop;chromium.desktop;\n\
+             x-scheme-handler/mailto=thunderbird.desktop\n",
+        )
+        .unwrap();
+        let files = vec![dir.join("missing.list"), f];
+        assert_eq!(default_handler("https", &files).as_deref(), Some("firefox.desktop"));
+        assert_eq!(
+            default_handler("mailto", &files).as_deref(),
+            Some("thunderbird.desktop")
+        );
+        assert_eq!(default_handler("ftp", &files), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
