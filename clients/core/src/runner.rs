@@ -8,7 +8,9 @@
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! exist. A `confirm.request` is asked in the terminal when stdin is one (the
+//! question on stderr, `y` to allow); without a terminal every confirmation
+//! is denied.
 
 use std::time::{Duration, Instant};
 
@@ -228,6 +230,11 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    // `confirm.request`: the safety gate asks before a line it cannot vouch for
+    // (for example `press return` when the focused element is unknown). In a
+    // terminal the question is printed and read from stdin; with no terminal
+    // (a pipe, a menu entry) it is denied, as before.
+    cfg.confirm = crate::safety::ConfirmPolicy::Ask;
     if a.mode == Mode::Drive && active_run {
         if !a.allow_drive {
             return Err("drive mode controls your pointer and keyboard: add --allow-drive to confirm".into());

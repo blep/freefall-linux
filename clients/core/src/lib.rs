@@ -7,6 +7,7 @@
 //! backends behind the traits in [`backend`].
 
 pub mod backend;
+pub mod confirm;
 pub mod consent;
 pub mod disclosure;
 pub mod fakes;

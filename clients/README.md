@@ -37,6 +37,13 @@ the bound app), guide (explain, point and draw; the client refuses every
 acting command itself) and drive (needs the app's consent flow, so the
 headless binaries refuse it).
 
+When the brain's safety gate asks before a line (`confirm.request`, e.g.
+`press return` with an unknown focused element) the client asks in the
+terminal: `allow press return (the focused element is unknown)? [y/N]`.
+Only `y` or `yes` allows it; Enter, anything else or no answer in time
+(`countdown_s`) is no, and the task stops. With no terminal (a pipe, a menu
+entry) every confirmation is denied.
+
 ## Linux client
 
 Wayland capture (the ScreenCast portal frames) is the `pipewire` cargo feature:
