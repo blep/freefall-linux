@@ -60,7 +60,7 @@ type "text"               (types into the focused field; \\n for newline)
 press KEY[+KEY]           (e.g. press {modifier}+l, press return, press {modifier}+shift+t)
 hold KEY | release KEY    (modifiers only, release what you hold)
 hold mouse [left|right|middle] | release mouse   (press or release a button at the pointer; move while held drags)
-wait MS                   (max 10000)
+{open_commands}wait MS                   (max 10000)
 inspect X Y W H           (zoom into a region; you get it next turn)
 say "short reply"         (spoken/printed to the user, keep it brief)
 note "text"               (remember something for later turns)
@@ -109,25 +109,6 @@ answer "text"                             (a written answer card: full detail, \
 - When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
 """
 
-_PROMPTS = {
-    "macos": _TEMPLATE.format(
-        os_name="macOS", modifier="cmd", shortcuts=_MAC_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
-    ),
-    "windows": _TEMPLATE.format(
-        os_name="Windows", modifier="ctrl", shortcuts=_WINDOWS_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
-    ),
-    "linux": _TEMPLATE.format(
-        os_name="Linux", modifier="ctrl", shortcuts=_LINUX_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
-    ),
-}
-
-
-def _platform_prompt(platform: str | None = None) -> str:
-    return _PROMPTS[resolve_platform(platform)]
-
-
-SYSTEM_PROMPT = _platform_prompt()
-
 # A client that implements `open "Name"` (capability `open` in session.create;
 # the macOS app, which does not send the capability yet, is assumed to have
 # it): `open` opens an app, a folder, a web link or a mail draft in every mode.
@@ -172,6 +153,45 @@ def open_command_lines(platform: str) -> str:
             "paste it with press cmd+v)\n"
         )
     return lines
+
+
+# Each platform's name, shortcut modifier and shortcut rules.
+_OS = {
+    "macos": ("macOS", "cmd", _MAC_SHORTCUTS),
+    "windows": ("Windows", "ctrl", _WINDOWS_SHORTCUTS),
+    "linux": ("Linux", "ctrl", _LINUX_SHORTCUTS),
+}
+
+
+def _build_prompt(platform: str, can_open: bool) -> str:
+    """The acting prompt for `platform`. `can_open`: the client implements
+    `open "Name"`: the command list names it and the shortcut line stops
+    suggesting the system app search."""
+    os_name, modifier, shortcuts = _OS[platform]
+    open_lines = ""
+    if can_open:
+        old, new = _OPEN_SHORTCUTS[platform]
+        shortcuts = shortcuts.replace(old, new)
+        open_lines = open_command_lines(platform)
+    return _TEMPLATE.format(
+        os_name=os_name,
+        modifier=modifier,
+        shortcuts=shortcuts,
+        draw=DRAW_SECTION,
+        draw_in_app=DRAW_IN_APP,
+        open_commands=open_lines,
+    )
+
+
+_PROMPTS = {platform: _build_prompt(platform, False) for platform in _OS}
+_OPEN_PROMPTS = {platform: _build_prompt(platform, True) for platform in _OS}
+
+
+def _platform_prompt(platform: str | None = None, can_open: bool = False) -> str:
+    return (_OPEN_PROMPTS if can_open else _PROMPTS)[resolve_platform(platform)]
+
+
+SYSTEM_PROMPT = _platform_prompt()
 
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
@@ -330,12 +350,8 @@ def system_prompt(
     `draw.visible`): the prompt says which marks are the model's own.
     """
     platform = resolve_platform(platform)
-    prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
-    if not guide and app_client and (can_open or platform == "macos"):
-        old, new = _OPEN_SHORTCUTS[platform]
-        prompt = prompt.replace(old, new).replace(
-            "wait MS ", open_command_lines(platform) + "wait MS ", 1
-        )
+    open_ok = not guide and app_client and (can_open or platform == "macos")
+    prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform, can_open=open_ok)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":

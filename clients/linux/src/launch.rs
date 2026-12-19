@@ -50,6 +50,8 @@ pub struct App {
     pub names: Vec<String>,
     /// `GenericName` and its localized value ("Web Browser").
     pub generic: Vec<String>,
+    /// `Keywords` and its localized value: extra words a launcher searches too.
+    pub keywords: Vec<String>,
     /// File name of the program `Exec=` runs (`firefox` from /usr/bin/firefox).
     pub exec: Option<String>,
 }
@@ -72,10 +74,18 @@ pub struct DesktopFile {
     pub names: Vec<String>,
     /// `GenericName=` and its localized value, plain first.
     pub generic: Vec<String>,
+    /// `Keywords=` and its localized value, plain first.
+    pub keywords: Vec<String>,
     /// Program of `Exec=` (its file name).
     pub exec: Option<String>,
     /// `Hidden=true` or `NoDisplay=true`: not in the launcher menu.
     pub hidden: bool,
+    /// `TryExec=`: the entry shows only when this program can be found.
+    pub try_exec: Option<String>,
+    /// `OnlyShowIn=` / `NotShowIn=`: the desktop names (XDG_CURRENT_DESKTOP)
+    /// the entry shows on.
+    pub only_show_in: Vec<String>,
+    pub not_show_in: Vec<String>,
 }
 
 /// Undo the desktop entry string escapes (`\s` space, `\n`, `\t`, `\r`, `\\`).
@@ -109,6 +119,8 @@ pub fn parse_desktop(text: &str, locales: &[String]) -> DesktopFile {
     let mut out = DesktopFile::default();
     let mut name_local: BTreeMap<String, String> = BTreeMap::new();
     let mut generic_local: BTreeMap<String, String> = BTreeMap::new();
+    let mut keywords_local: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut keywords_plain: Vec<String> = Vec::new();
     let mut generic_plain: Option<String> = None;
     let mut in_group = false;
     for line in text.lines() {
@@ -136,6 +148,10 @@ pub fn parse_desktop(text: &str, locales: &[String]) -> DesktopFile {
             generic_local.insert(inner.to_string(), unescape(value));
             continue;
         }
+        if let Some(inner) = key.strip_prefix("Keywords[").and_then(|k| k.strip_suffix(']')) {
+            keywords_local.insert(inner.to_string(), list(value));
+            continue;
+        }
         match key {
             "Type" => out.kind = value.to_string(),
             "Name" => {
@@ -151,6 +167,15 @@ pub fn parse_desktop(text: &str, locales: &[String]) -> DesktopFile {
                 }
             }
             "Exec" => out.exec = exec_program(value),
+            "Keywords" => keywords_plain = list(value),
+            "TryExec" => {
+                let program = unescape(value);
+                if !program.is_empty() {
+                    out.try_exec = Some(program);
+                }
+            }
+            "OnlyShowIn" => out.only_show_in = list(value),
+            "NotShowIn" => out.not_show_in = list(value),
             "Hidden" | "NoDisplay" => out.hidden |= value.eq_ignore_ascii_case("true"),
             _ => {}
         }
@@ -172,8 +197,30 @@ pub fn parse_desktop(text: &str, locales: &[String]) -> DesktopFile {
         {
             out.generic.push(g.clone());
         }
+        if let Some(k) = keywords_local.get(locale) {
+            for word in k {
+                if !out.keywords.contains(word) {
+                    out.keywords.push(word.clone());
+                }
+            }
+        }
+    }
+    for word in keywords_plain {
+        if !out.keywords.contains(&word) {
+            out.keywords.push(word);
+        }
     }
     out
+}
+
+/// A `;`-separated desktop entry list (Keywords, OnlyShowIn): trimmed,
+/// escapes undone, empty items dropped (a trailing `;` is usual).
+fn list(value: &str) -> Vec<String> {
+    value
+        .split(';')
+        .map(|item| unescape(item.trim()))
+        .filter(|item| !item.is_empty())
+        .collect()
 }
 
 /// The program an `Exec=` value runs, as its file name: the first argument
@@ -337,17 +384,82 @@ pub fn application_dirs(xdg_data_home: Option<&str>, xdg_data_dirs: Option<&str>
     out
 }
 
+/// What `scan_with` filters entries by: the current desktop
+/// (`XDG_CURRENT_DESKTOP`: OnlyShowIn, NotShowIn) and the executable search
+/// path (TryExec). An empty field filters nothing.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ScanFilter<'a> {
+    pub desktop: &'a str,
+    pub path: &'a str,
+}
+
+/// The desktop names of XDG_CURRENT_DESKTOP (`KDE`, `ubuntu:GNOME`), folded.
+fn desktop_names(current: &str) -> Vec<String> {
+    current.split(':').map(fold).filter(|s| !s.is_empty()).collect()
+}
+
+/// Does an entry show for these desktop names? OnlyShowIn limits it to those
+/// names, NotShowIn hides it there; neither (or no current desktop) shows it
+/// everywhere.
+fn shows_on(only_show_in: &[String], not_show_in: &[String], current: &[String]) -> bool {
+    if current.is_empty() {
+        return true;
+    }
+    if !only_show_in.is_empty() && !only_show_in.iter().any(|d| current.contains(&fold(d))) {
+        return false;
+    }
+    !not_show_in.iter().any(|d| current.contains(&fold(d)))
+}
+
+/// Can `program` be found: an absolute path that is an executable file, or a
+/// name in one of the `path` directories. Empty `path`: nothing is checked.
+pub fn on_path(program: &str, path: &str) -> bool {
+    let executable = |p: &Path| {
+        let Ok(meta) = std::fs::metadata(p) else {
+            return false;
+        };
+        if !meta.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    };
+    if program.is_empty() {
+        return false;
+    }
+    if program.contains('/') {
+        return executable(Path::new(program));
+    }
+    path.split(':')
+        .filter(|dir| !dir.is_empty())
+        .any(|dir| executable(&Path::new(dir).join(program)))
+}
+
 /// Read the .desktop files under `dirs` into an index. The first directory
 /// that has a desktop file ID wins (as in the XDG search path), and a Hidden
 /// or NoDisplay file there hides the one below it; non-Application entries
-/// are left out.
+/// are left out. No desktop or PATH filter (tests, a plain scan).
 pub fn scan(dirs: &[PathBuf], locales: &[String]) -> Index {
+    scan_with(dirs, locales, &ScanFilter::default())
+}
+
+/// Like [`scan`], leaving out what does not show in this session: entries
+/// whose OnlyShowIn / NotShowIn exclude the current desktop, and entries
+/// whose TryExec program is not on PATH.
+pub fn scan_with(dirs: &[PathBuf], locales: &[String], filter: &ScanFilter) -> Index {
     let mut seen: BTreeMap<String, App> = BTreeMap::new();
     // IDs of a higher-priority directory: a hidden file there masks the same
     // ID in every directory after it.
     let mut claimed: BTreeSet<String> = BTreeSet::new();
     for dir in dirs {
-        collect(dir, dir, 0, locales, &mut seen, &mut claimed);
+        collect(dir, dir, 0, locales, filter, &mut seen, &mut claimed);
     }
     Index {
         apps: seen.into_values().collect(),
@@ -359,6 +471,7 @@ fn collect(
     dir: &Path,
     depth: usize,
     locales: &[String],
+    filter: &ScanFilter,
     seen: &mut BTreeMap<String, App>,
     claimed: &mut BTreeSet<String>,
 ) {
@@ -370,9 +483,10 @@ fn collect(
     };
     let mut entries: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
     entries.sort();
+    let current = desktop_names(filter.desktop);
     for path in entries {
         if path.is_dir() {
-            collect(root, &path, depth + 1, locales, seen, claimed);
+            collect(root, &path, depth + 1, locales, filter, seen, claimed);
             continue;
         }
         let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
@@ -398,6 +512,15 @@ fn collect(
         if d.kind != "Application" || d.hidden || d.name.is_none() {
             continue;
         }
+        if !shows_on(&d.only_show_in, &d.not_show_in, &current) {
+            continue;
+        }
+        if let Some(program) = &d.try_exec
+            && !filter.path.is_empty()
+            && !on_path(program, filter.path)
+        {
+            continue;
+        }
         seen.insert(
             id.clone(),
             App {
@@ -405,10 +528,52 @@ fn collect(
                 path,
                 names: d.names,
                 generic: d.generic,
+                keywords: d.keywords,
                 exec: d.exec,
             },
         );
     }
+}
+
+/// Case- and accent-folded text for name matching: `Telechargements` finds
+/// `Téléchargements`, `istanbul` finds `İstanbul` (whose lowercase is `i` plus
+/// a combining dot, dropped here). Lowercase first, then drop combining marks
+/// and map the Latin letters with diacritics to their base letter.
+pub fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.to_lowercase().chars() {
+        if matches!(c, '\u{0300}'..='\u{036f}') {
+            continue; // combining marks (İ, decomposed accents)
+        }
+        let base: Option<&str> = match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => Some("a"),
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => Some("c"),
+            'ď' | 'đ' => Some("d"),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => Some("e"),
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => Some("g"),
+            'ĥ' | 'ħ' => Some("h"),
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => Some("i"),
+            'ĵ' => Some("j"),
+            'ķ' => Some("k"),
+            'ĺ' | 'ļ' | 'ľ' | 'ł' => Some("l"),
+            'ñ' | 'ń' | 'ņ' | 'ň' => Some("n"),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => Some("o"),
+            'ŕ' | 'ŗ' | 'ř' => Some("r"),
+            'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => Some("s"),
+            'ţ' | 'ť' | 'ŧ' | 'ț' => Some("t"),
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => Some("u"),
+            'ŵ' => Some("w"),
+            'ý' | 'ÿ' | 'ŷ' => Some("y"),
+            'ź' | 'ż' | 'ž' => Some("z"),
+            'ß' => Some("ss"),
+            _ => None,
+        };
+        match base {
+            Some(b) => out.push_str(b),
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// The matching level of `q` against `app`, the lowest (most precise) first:
@@ -424,33 +589,32 @@ fn collect(
 /// 7. a Name or a GenericName contains the query, case-insensitive
 pub fn level(q: &str, app: &App) -> Option<u8> {
     let id_q = q.strip_suffix(".desktop").unwrap_or(q);
-    let ql = q.to_lowercase();
-    let id_ql = id_q.to_lowercase();
-    let name_l = |want: &str| app.names.iter().any(|n| n == want);
-    let name_ci = |want: &str| app.names.iter().any(|n| n.to_lowercase() == want);
+    let ql = fold(q);
+    let id_ql = fold(id_q);
     if app.id == id_q {
         return Some(0);
     }
-    if name_l(q) {
+    if app.names.iter().any(|n| n == q) {
         return Some(1);
     }
-    if app.id.to_lowercase() == id_ql {
+    if fold(&app.id) == id_ql {
         return Some(2);
     }
-    if name_ci(&ql) {
+    if app.names.iter().any(|n| fold(n) == ql) {
         return Some(3);
     }
-    if app.exec.as_deref().is_some_and(|e| e.to_lowercase() == ql) {
+    if app.exec.as_deref().is_some_and(|e| fold(e) == ql) {
         return Some(4);
     }
-    if app.generic.iter().any(|g| g.to_lowercase() == ql) {
+    if app.generic.iter().any(|g| fold(g) == ql) || app.keywords.iter().any(|k| fold(k) == ql) {
         return Some(5);
     }
-    if app.names.iter().any(|n| n.to_lowercase().starts_with(&ql)) || app.id.to_lowercase().starts_with(&id_ql) {
+    if app.names.iter().any(|n| fold(n).starts_with(&ql)) || fold(&app.id).starts_with(&id_ql) {
         return Some(6);
     }
-    if app.names.iter().any(|n| n.to_lowercase().contains(&ql))
-        || app.generic.iter().any(|g| g.to_lowercase().contains(&ql))
+    if app.names.iter().any(|n| fold(n).contains(&ql))
+        || app.generic.iter().any(|g| fold(g).contains(&ql))
+        || app.keywords.iter().any(|k| fold(k).contains(&ql))
     {
         return Some(7);
     }
@@ -488,15 +652,16 @@ pub fn resolve_app(q: &str, index: &Index) -> Result<usize, String> {
 /// from mimeapps.list — this app? Compared on every name the app answers to;
 /// a name that is itself an installed app is resolved and compared by ID.
 pub fn same_app(app: &App, name: &str, index: &Index) -> bool {
-    let n = name.trim().to_lowercase();
+    let n = fold(name);
     let n = n.strip_suffix(".desktop").unwrap_or(&n).to_string();
     if n.is_empty() {
         return false;
     }
-    if app.id.to_lowercase() == n
-        || app.names.iter().any(|x| x.to_lowercase() == n)
-        || app.generic.iter().any(|x| x.to_lowercase() == n)
-        || app.exec.as_deref().is_some_and(|x| x.to_lowercase() == n)
+    if fold(&app.id) == n
+        || app.names.iter().any(|x| fold(x) == n)
+        || app.generic.iter().any(|x| fold(x) == n)
+        || app.keywords.iter().any(|x| fold(x) == n)
+        || app.exec.as_deref().is_some_and(|x| fold(x) == n)
     {
         return true;
     }
@@ -599,11 +764,11 @@ fn folder_target(q: &str, folders: &Folders) -> Option<PathBuf> {
         };
         return path.is_dir().then_some(path);
     }
-    let ql = q.to_lowercase();
+    let ql = fold(q);
     folders
         .entries
         .iter()
-        .find(|(name, path)| name.to_lowercase() == ql && path.is_dir())
+        .find(|(name, path)| fold(name) == ql && path.is_dir())
         .map(|(_, path)| path.clone())
 }
 
@@ -982,7 +1147,16 @@ impl Launcher {
             .unwrap_or_else(|| PathBuf::from("/"));
         let locale = locales(env("LC_ALL"), env("LC_MESSAGES"), env("LANG"));
         let dirs = application_dirs(env("XDG_DATA_HOME").as_deref(), env("XDG_DATA_DIRS").as_deref(), &home);
-        let index = scan(&dirs, &locale);
+        let desktop = env("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        let path = env("PATH").unwrap_or_default();
+        let index = scan_with(
+            &dirs,
+            &locale,
+            &ScanFilter {
+                desktop: &desktop,
+                path: &path,
+            },
+        );
         let user_dirs = std::fs::read_to_string(home.join(".config/user-dirs.dirs")).unwrap_or_default();
         let folders = folders(&home, &user_dirs);
         let config_home = env("XDG_CONFIG_HOME")
@@ -1021,6 +1195,12 @@ impl Launcher {
                     }
                 }
                 if mode == Mode::DryRun {
+                    return Ok(Opened::app(app.display(), false));
+                }
+                if mode == Mode::Background {
+                    // Background never takes the user's focus, and launching an
+                    // app brings it forward. The only app a Background session
+                    // may open is the bound one, which is already running.
                     return Ok(Opened::app(app.display(), false));
                 }
                 launch_app(app, &self.run)?;
@@ -1080,6 +1260,7 @@ mod tests {
             path: PathBuf::from(format!("/usr/share/applications/{id}.desktop")),
             names: vec![name.into()],
             generic: generic.map(str::to_string).into_iter().collect(),
+            keywords: Vec::new(),
             exec: exec.map(str::to_string),
         }
     }
@@ -1320,6 +1501,11 @@ Name=New Window
         assert_eq!((o.kind, o.app.as_deref()), ("app", None));
         assert!(calls.borrow().is_empty(), "dry-run launched something");
 
+        // Background never takes the focus: the bound app is already running.
+        let o = l.open("firefox", Mode::Background, Some("firefox")).unwrap();
+        assert_eq!((o.kind, o.app.as_deref()), ("app", None));
+        assert!(calls.borrow().is_empty(), "background launched something");
+
         // Drive: gio launch the .desktop file, and the app's display name.
         let o = l.open("firefox", Mode::Drive, None).unwrap();
         assert_eq!((o.kind, o.app.as_deref()), ("app", Some("Firefox")));
@@ -1373,6 +1559,90 @@ Name=New Window
             "off_target_app"
         );
         assert_eq!(l.open("xterm", Mode::DryRun, None).unwrap_err(), "open_not_found");
+    }
+
+    #[test]
+    fn folding_matches_accents_and_dotted_i() {
+        assert_eq!(fold("Téléchargements"), "telechargements");
+        assert_eq!(fold("İSTANBUL"), "istanbul");
+        assert_eq!(fold("Écran"), "ecran");
+        assert_eq!(fold("Straße"), "strasse");
+        let idx = Index {
+            apps: vec![app(
+                "org.gnome.Totem",
+                "Vidéos",
+                Some("Lecteur multimédia"),
+                Some("totem"),
+            )],
+        };
+        assert_eq!(resolve_app("videos", &idx), Ok(0));
+    }
+
+    #[test]
+    fn keywords_only_show_in_and_try_exec_are_read_and_filtered() {
+        let text = "[Desktop Entry]\nType=Application\nName=Firefox\nKeywords=Internet;WWW;\n\
+                    Keywords[fr]=Internet;Toile;\nTryExec=firefox\nOnlyShowIn=KDE;\nExec=firefox %u\n";
+        let d = parse_desktop(text, &["fr".to_string()]);
+        for word in ["Internet", "WWW", "Toile"] {
+            assert!(d.keywords.contains(&word.to_string()), "{word}");
+        }
+        assert_eq!(d.try_exec.as_deref(), Some("firefox"));
+        assert_eq!(d.only_show_in, vec!["KDE"]);
+        // OnlyShowIn / NotShowIn against XDG_CURRENT_DESKTOP
+        assert!(shows_on(&["KDE".into()], &[], &["kde".into()]));
+        assert!(!shows_on(&["KDE".into()], &[], &["gnome".into()]));
+        assert!(shows_on(&[], &[], &[]), "unknown desktop: no filter");
+        assert!(!shows_on(&[], &["ubuntu".into()], &["ubuntu".into()]));
+        // A keyword matches at the exact and contains levels.
+        let mut a = app("firefox", "Firefox", Some("Web Browser"), Some("firefox"));
+        a.keywords = vec!["Internet".into()];
+        assert_eq!(level("internet", &a), Some(5));
+        assert_eq!(level("inter", &a), Some(7));
+    }
+
+    #[test]
+    fn scan_filters_by_desktop_and_try_exec() {
+        let dirs = std::env::temp_dir().join(format!("fflaunch-filter-{}", std::process::id()));
+        std::fs::create_dir_all(&dirs).unwrap();
+        let entry =
+            |name: &str, extra: &str| format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\n{extra}");
+        std::fs::write(dirs.join("kdeonly.desktop"), entry("Kde Only", "OnlyShowIn=KDE;\n")).unwrap();
+        std::fs::write(
+            dirs.join("gnomeonly.desktop"),
+            entry("Gnome Only", "OnlyShowIn=GNOME;\n"),
+        )
+        .unwrap();
+        std::fs::write(dirs.join("notkde.desktop"), entry("Not Kde", "NotShowIn=KDE;\n")).unwrap();
+        std::fs::write(dirs.join("plain.desktop"), entry("Plain", "")).unwrap();
+        std::fs::write(
+            dirs.join("missing.desktop"),
+            entry("Missing", "TryExec=/definitely/not/here\n"),
+        )
+        .unwrap();
+        let ids = |filter: &ScanFilter| -> Vec<String> {
+            scan_with(std::slice::from_ref(&dirs), &[], filter)
+                .apps
+                .into_iter()
+                .map(|a| a.id)
+                .collect()
+        };
+        let kde = ids(&ScanFilter {
+            desktop: "KDE",
+            path: "/usr/bin:/bin",
+        });
+        assert!(kde.contains(&"kdeonly".to_string()) && kde.contains(&"plain".to_string()));
+        assert!(!kde.contains(&"gnomeonly".to_string()) && !kde.contains(&"notkde".to_string()));
+        assert!(!kde.contains(&"missing".to_string()), "TryExec not on PATH: hidden");
+        // No PATH given: TryExec is not checked.
+        let unchecked = ids(&ScanFilter { desktop: "", path: "" });
+        assert!(unchecked.contains(&"missing".to_string()));
+        let gnome = ids(&ScanFilter {
+            desktop: "ubuntu:GNOME",
+            path: "/usr/bin:/bin",
+        });
+        assert!(gnome.contains(&"gnomeonly".to_string()) && gnome.contains(&"notkde".to_string()));
+        assert!(!gnome.contains(&"kdeonly".to_string()));
+        let _ = std::fs::remove_dir_all(&dirs);
     }
 
     #[test]
