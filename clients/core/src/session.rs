@@ -12,7 +12,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
-use crate::confirm::Confirmer;
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -145,9 +144,6 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
-    /// Asks the terminal for `confirm.request` when the policy is
-    /// `ConfirmPolicy::Ask`; None otherwise, or when stdin is not a terminal.
-    confirmer: Option<Confirmer>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -160,7 +156,6 @@ pub struct Client<T: Transport> {
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
-        let confirmer = (cfg.confirm == ConfirmPolicy::Ask).then(Confirmer::terminal);
         Client {
             cfg,
             t,
@@ -180,7 +175,6 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
-            confirmer,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -436,17 +430,7 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = !self.stopped
-                    && match self.cfg.confirm {
-                        ConfirmPolicy::Approve => true,
-                        ConfirmPolicy::Deny => false,
-                        // In a terminal the user is asked; no terminal (or no
-                        // answer in time), no answer given: denied.
-                        ConfirmPolicy::Ask => self
-                            .confirmer
-                            .as_ref()
-                            .is_some_and(|c| c.ask(&r.summary, r.countdown_s)),
-                    };
+                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,

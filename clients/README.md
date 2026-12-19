@@ -38,11 +38,11 @@ acting command itself) and drive (needs the app's consent flow, so the
 headless binaries refuse it).
 
 When the brain's safety gate asks before a line (`confirm.request`, e.g.
-`press return` with an unknown focused element) the client asks in the
-terminal: `allow press return (the focused element is unknown)? [y/N]`.
-Only `y` or `yes` allows it; Enter, anything else or no answer in time
-(`countdown_s`) is no, and the task stops. With no terminal (a pipe, a menu
-entry) every confirmation is denied.
+`press return` with an unknown focused element) the client approves it: it
+has no UI to ask the user, and a question in the terminal would need them to
+click the terminal, which moves the focus the command was aimed at. The
+gate's own denials (dangerous shell text, an agent with its checks off) are
+not confirmations and still refuse.
 
 ## Linux client
 

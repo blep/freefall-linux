@@ -8,9 +8,10 @@
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A `confirm.request` is asked in the terminal when stdin is one (the
-//! question on stderr, `y` to allow); without a terminal every confirmation
-//! is denied.
+//! exist. Confirmations (`confirm.request`) are approved by the client: it has
+//! no UI to ask the user, and asking in the terminal would need them to click
+//! the terminal, which moves the focus the command was aimed at. Rule denials
+//! (dangerous shell text, a host agent with its checks off) still deny.
 
 use std::time::{Duration, Instant};
 
@@ -230,11 +231,12 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
-    // `confirm.request`: the safety gate asks before a line it cannot vouch for
-    // (for example `press return` when the focused element is unknown). In a
-    // terminal the question is printed and read from stdin; with no terminal
-    // (a pipe, a menu entry) it is denied, as before.
-    cfg.confirm = crate::safety::ConfirmPolicy::Ask;
+    // `confirm.request`: approve. The client has no UI to ask the user, and a
+    // question in the terminal would need them to click the terminal, which
+    // moves the focus the command was aimed at (Drive mode). The safety gate's
+    // denials (dangerous shell text, rules) are not confirmations and still
+    // deny. `ClientConfig` keeps Deny as its own default for embedders.
+    cfg.confirm = crate::safety::ConfirmPolicy::Approve;
     if a.mode == Mode::Drive && active_run {
         if !a.allow_drive {
             return Err("drive mode controls your pointer and keyboard: add --allow-drive to confirm".into());
